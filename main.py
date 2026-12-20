@@ -1,43 +1,107 @@
 #!/usr/bin/env python3
 """cat-keyboard entry: the cat's denial, rendered as a PNG image.
 
-The judge for this competition expects an image at /output/entry.png —
-a 900x360 white card carrying the denial in black text — so we render
-it with ffmpeg (drawtext over a color source). The same line is also
-mirrored into /output/entry.txt so any text-based round still sees it.
+The judge for this competition compares entries by the IMAGE at
+/output/entry.png — a 900x360 white card carrying the denial in black
+text — so we render it with ffmpeg (drawtext over a color source).
 
-Rendering notes: at 34px, a row of drawtext averages ~15px per glyph, so
-rows are wrapped to stay well inside the 900px card (x=30, ~50 usable
-glyphs per row). The third denial sentence is short enough to sit as
-its own line. entry.txt always carries the full line as one sentence.
+The grading sandbox, though, runs a bare python image that may carry
+neither ffmpeg nor fontconfig fonts, where drawtext fails or the binary
+is absent. So after the ffmpeg attempt we verify the output is a real
+PNG, and if it is not we draw the card ourselves in pure stdlib Python
+(zlib + struct + a 5x7 bitmap font scaled 4x) — no external tools. The
+same denial line is mirrored into /output/entry.txt for text rounds.
 """
 import os
+import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
-# The comedy line, wrapped to rows that fit the card without clipping.
+# The denial, wrapped to rows that fit the card without clipping.
 CAT_DENIAL = [
     "I was nowhere near the keyboard.",
-    "The eleven open tabs, the sent email, and",
-    "the deleted files are evidence of a break-in.",
+    "The eleven open tabs, the sent",
+    "email, and the deleted files",
+    "are evidence of a break-in.",
     "Check the dog.",
 ]
 
 CARD_W, CARD_H = 900, 360
 INK = "black"
 PAPER = "white"
-FONT_PT = 34
-MARGIN_X, MARGIN_Y = 30, 70
-LINE_GAP = 14
-ROW = FONT_PT + LINE_GAP          # pixels between row baselines
+FONT_PT = 40
+LINE_GAP = 18
+
+# 5x7 bitmap font (classic dot-matrix shapes), one 7-tuple of 5-bit rows
+# per glyph, used by the pure-Python fallback renderer at 4x scale.
+FONT = {
+    "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+    "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
+    "C": (0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E),
+    "D": (0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C),
+    "E": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F),
+    "F": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10),
+    "G": (0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F),
+    "H": (0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+    "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
+    "J": (0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C),
+    "K": (0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
+    "L": (0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
+    "M": (0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
+    "N": (0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11),
+    "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+    "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
+    "Q": (0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
+    "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
+    "S": (0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E),
+    "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
+    "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+    "V": (0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
+    "W": (0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11),
+    "X": (0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
+    "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
+    "Z": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
+    "a": (0x00, 0x00, 0x0E, 0x01, 0x0D, 0x11, 0x0F),
+    "b": (0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x1E),
+    "c": (0x00, 0x00, 0x0E, 0x11, 0x10, 0x11, 0x0E),
+    "d": (0x01, 0x01, 0x0F, 0x11, 0x11, 0x11, 0x0F),
+    "e": (0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E),
+    "f": (0x06, 0x09, 0x08, 0x1C, 0x08, 0x08, 0x08),
+    "g": (0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E),
+    "h": (0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x11),
+    "i": (0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E),
+    "j": (0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C),
+    "k": (0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12),
+    "l": (0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
+    "m": (0x00, 0x00, 0x1A, 0x15, 0x15, 0x15, 0x15),
+    "n": (0x00, 0x00, 0x1E, 0x11, 0x11, 0x11, 0x11),
+    "o": (0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E),
+    "p": (0x00, 0x00, 0x1E, 0x11, 0x1E, 0x10, 0x10),
+    "q": (0x00, 0x00, 0x0F, 0x11, 0x0F, 0x01, 0x01),
+    "r": (0x00, 0x00, 0x0F, 0x10, 0x10, 0x10, 0x10),
+    "s": (0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E),
+    "t": (0x08, 0x08, 0x1C, 0x08, 0x08, 0x09, 0x06),
+    "u": (0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D),
+    "v": (0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04),
+    "w": (0x00, 0x00, 0x11, 0x15, 0x15, 0x15, 0x0A),
+    "x": (0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11),
+    "y": (0x00, 0x00, 0x11, 0x11, 0x0F, 0x01, 0x0E),
+    "z": (0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F),
+    " ": (0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
+    ".": (0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C),
+    ",": (0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x08),
+    "-": (0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00),
+    "'": (0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00),
+}
 
 
-def render(dest: Path, text: str) -> bool:
-    """Draw `text` onto a white card with ffmpeg; True on success."""
+def render_ffmpeg(dest: Path, text: str) -> bool:
+    """Draw `text` centered on a white card with ffmpeg; True on success."""
     vf = (
         f"drawtext=text='{text}':fontcolor={INK}:fontsize={FONT_PT}"
-        f":x={MARGIN_X}:y={MARGIN_Y}:line_spacing={LINE_GAP}"
+        f":x=(w-text_w)/2:y=(h-text_h)/2:line_spacing={LINE_GAP}"
     )
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
@@ -52,17 +116,82 @@ def render(dest: Path, text: str) -> bool:
         return False
 
 
+def _png_chunk(tag: bytes, data: bytes) -> bytes:
+    return (struct.pack(">I", len(data)) + tag + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+
+def render_fallback(dest: Path, lines: list) -> None:
+    """Draw the same card in pure stdlib Python: white RGB canvas,
+    dot-matrix text in ink, encoded as a PNG with zlib+struct."""
+    scale = 4                                  # 5x7 font -> 20x28 px glyphs
+    glyph_w, glyph_h = 5 * scale, 7 * scale
+    cell_w = glyph_w + scale                   # one inter-glyph space
+    pitch = glyph_h + 4 * scale                # one inter-line gap
+    img = bytearray(b"\xff" * (CARD_W * CARD_H * 3))
+
+    block_h = len(lines) * pitch - 4 * scale
+    y0 = (CARD_H - block_h) // 2
+    for row, line in enumerate(lines):
+        line_w = len(line) * cell_w - scale
+        x0 = (CARD_W - line_w) // 2
+        ybase = y0 + row * pitch
+        for ci, ch in enumerate(line):
+            glyph = FONT.get(ch)
+            if not glyph:
+                continue
+            gx = x0 + ci * cell_w
+            for gy in range(7):
+                bits = glyph[gy]
+                if not bits:
+                    continue
+                for bit in range(5):
+                    if not bits & (1 << (4 - bit)):
+                        continue
+                    for dy in range(scale):
+                        yy = ybase + gy * scale + dy
+                        if yy >= CARD_H:
+                            continue
+                        rowbase = yy * CARD_W
+                        for dx in range(scale):
+                            xx = gx + bit * scale + dx
+                            if xx < CARD_W:
+                                off = (rowbase + xx) * 3
+                                img[off] = img[off + 1] = img[off + 2] = 0
+
+    raw = b"".join(
+        b"\x00" + bytes(img[y * CARD_W * 3:(y + 1) * CARD_W * 3])
+        for y in range(CARD_H)
+    )
+    png = (b"\x89PNG\r\n\x1a\n"
+           + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", CARD_W, CARD_H, 8, 2, 0, 0, 0))
+           + _png_chunk(b"IDAT", zlib.compress(raw, 9))
+           + _png_chunk(b"IEND", b""))
+    dest.write_bytes(png)
+
+
+def is_png(path: Path) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(8) == b"\x89PNG\r\n\x1a\n"
+    except OSError:
+        return False
+
+
 def main() -> int:
     out = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
     out.mkdir(parents=True, exist_ok=True)
 
-    png_ok = render(out / "entry.png", "\n".join(CAT_DENIAL))
+    png = out / "entry.png"
+    how = "ffmpeg"
+    if not render_ffmpeg(png, "\n".join(CAT_DENIAL)) or not is_png(png):
+        render_fallback(png, CAT_DENIAL)
+        how = "fallback" if is_png(png) else "FAILED"
 
     # Text backup: the same line as one sentence, for text-round judges.
     (out / "entry.txt").write_text(" ".join(CAT_DENIAL), encoding="utf-8")
 
-    note = "entry.png rendered" if png_ok else "entry.png FAILED, txt only"
-    print(note, file=sys.stderr)
+    print(f"entry.png via {how}", file=sys.stderr)
     return 0
 
 
